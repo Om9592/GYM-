@@ -1,0 +1,365 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Core Identity & Validation Primitives ────────────────────────────────
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email.lower() == 'omgupta9592@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    // ── Entity Validation Blueprints (no existing()/diff() inside helpers) ───
+    function isValidUser(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'role', 'photoUrl', 'memberId', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.role in ['admin', 'member']
+        && isOptionalString(data, 'phone', 30)
+        && isOptionalString(data, 'photoUrl', 500)
+        && isOptionalString(data, 'memberId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, expectedUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+        && data.uid is string && data.uid == expectedUid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isOptionalString(data, 'grantedBy', 128)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMembershipPlan(data) {
+      return data.keys().hasAll(['name', 'durationDays', 'durationLabel', 'price', 'description', 'benefits', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'targetAudience', 'durationDays', 'durationLabel', 'price', 'description', 'benefits', 'featured', 'status', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && isOptionalString(data, 'targetAudience', 100)
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650
+        && data.durationLabel is string && data.durationLabel.size() >= 1 && data.durationLabel.size() <= 40
+        && data.price is number && data.price >= 0 && data.price <= 10000000
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 500
+        && data.benefits is list && data.benefits.size() <= 12
+        && (data.benefits.size() == 0 || (data.benefits[0] is string && data.benefits[0].size() <= 120))
+        && isOptionalBool(data, 'featured')
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['membershipCode', 'fullName', 'phone', 'email', 'joiningDate', 'planId', 'planName', 'planPrice', 'startDate', 'expiryDate', 'nextDueDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['membershipCode', 'ownerUid', 'fullName', 'phone', 'email', 'gender', 'dateOfBirth', 'address', 'emergencyContact', 'joiningDate', 'planId', 'planName', 'planPrice', 'startDate', 'expiryDate', 'nextDueDate', 'status', 'photoUrl', 'notes', 'createdAt', 'updatedAt'])
+        && data.membershipCode is string && data.membershipCode.size() >= 3 && data.membershipCode.size() <= 32 && data.membershipCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && isOptionalString(data, 'ownerUid', 128)
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('gender' in data) || data.gender in ['male', 'female', 'other', 'prefer_not_to_say'])
+        && isOptionalString(data, 'dateOfBirth', 20)
+        && isOptionalString(data, 'address', 300)
+        && isOptionalString(data, 'emergencyContact', 120)
+        && data.joiningDate is string && data.joiningDate.size() >= 8 && data.joiningDate.size() <= 20
+        && data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 128
+        && data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 80
+        && data.planPrice is number && data.planPrice >= 0 && data.planPrice <= 10000000
+        && data.startDate is string && data.startDate.size() >= 8 && data.startDate.size() <= 20
+        && data.expiryDate is string && data.expiryDate.size() >= 8 && data.expiryDate.size() <= 20
+        && data.nextDueDate is string && data.nextDueDate.size() >= 8 && data.nextDueDate.size() <= 20
+        && data.status in ['active', 'expired', 'inactive']
+        && isOptionalString(data, 'photoUrl', 500)
+        && isOptionalString(data, 'notes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'planId', 'planName', 'amount', 'method', 'status', 'dueDate', 'receiptNumber', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'ownerUid', 'planId', 'planName', 'amount', 'method', 'status', 'dueDate', 'paidDate', 'receiptNumber', 'notes', 'createdAt', 'updatedAt'])
+        && data.memberId is string && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 100
+        && isOptionalString(data, 'ownerUid', 128)
+        && data.planId is string && data.planId.size() >= 1 && data.planId.size() <= 128
+        && data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 80
+        && data.amount is number && data.amount >= 0 && data.amount <= 10000000
+        && data.method in ['cash', 'upi', 'card']
+        && data.status in ['paid', 'pending', 'overdue']
+        && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 20
+        && isOptionalString(data, 'paidDate', 20)
+        && data.receiptNumber is string && data.receiptNumber.size() >= 3 && data.receiptNumber.size() <= 40 && data.receiptNumber.matches('^[a-zA-Z0-9_\\-]+$')
+        && isOptionalString(data, 'notes', 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['memberId', 'memberName', 'date', 'checkInTime', 'status', 'markedBy', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'memberName', 'ownerUid', 'date', 'checkInTime', 'status', 'markedBy', 'createdAt'])
+        && data.memberId is string && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 100
+        && isOptionalString(data, 'ownerUid', 128)
+        && data.date is string && data.date.size() >= 10 && data.date.size() <= 20
+        && data.checkInTime is string && data.checkInTime.size() <= 20
+        && data.status in ['present', 'absent']
+        && data.markedBy is string && data.markedBy.size() >= 1 && data.markedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['title', 'message', 'type', 'read', 'deliveryStatus', 'createdAt'])
+        && data.keys().hasOnly(['memberId', 'ownerUid', 'recipientName', 'recipientEmail', 'type', 'title', 'message', 'read', 'deliveryStatus', 'scheduledFor', 'createdAt'])
+        && isOptionalString(data, 'memberId', 128)
+        && isOptionalString(data, 'ownerUid', 128)
+        && isOptionalString(data, 'recipientName', 100)
+        && isOptionalString(data, 'recipientEmail', 160)
+        && data.type in ['due_soon', 'due_today', 'overdue', 'payment', 'welcome', 'general']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 2 && data.message.size() <= 600
+        && data.read is bool
+        && data.deliveryStatus in ['queued', 'sent', 'manual_only']
+        && isOptionalString(data, 'scheduledFor', 30)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTrainer(data) {
+      return data.keys().hasAll(['name', 'role', 'specialty', 'experience', 'bio', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'role', 'specialty', 'experience', 'credentials', 'bio', 'photoUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.role is string && data.role.size() >= 2 && data.role.size() <= 100
+        && data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 120
+        && data.experience is string && data.experience.size() >= 1 && data.experience.size() <= 60
+        && isOptionalString(data, 'credentials', 160)
+        && data.bio is string && data.bio.size() >= 2 && data.bio.size() <= 600
+        && isOptionalString(data, 'photoUrl', 500)
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGymSettings(data) {
+      return data.keys().hasAll(['gymName', 'email', 'phone', 'address', 'currency', 'reminderDaysBefore', 'emailProvider', 'updatedAt'])
+        && data.keys().hasOnly(['gymName', 'tagline', 'email', 'phone', 'address', 'city', 'openingHours', 'currency', 'taxRate', 'reminderDaysBefore', 'emailProvider', 'updatedAt'])
+        && data.gymName is string && data.gymName.size() >= 2 && data.gymName.size() <= 80
+        && isOptionalString(data, 'tagline', 160)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() >= 1 && data.phone.size() <= 30
+        && data.address is string && data.address.size() >= 2 && data.address.size() <= 240
+        && isOptionalString(data, 'city', 100)
+        && isOptionalString(data, 'openingHours', 120)
+        && data.currency in ['INR', 'USD', 'EUR', 'GBP']
+        && isOptionalNumber(data, 'taxRate', 0, 50)
+        && data.reminderDaysBefore is number && data.reminderDaysBefore >= 1 && data.reminderDaysBefore <= 14
+        && data.emailProvider in ['not_configured', 'resend', 'sendgrid', 'smtp']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll(['fullName', 'email', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['fullName', 'email', 'phone', 'interest', 'message', 'status', 'createdAt'])
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isOptionalString(data, 'phone', 30)
+        && isOptionalString(data, 'interest', 80)
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 1000
+        && data.status in ['new', 'contacted', 'closed']
+        && data.createdAt is timestamp;
+    }
+
+    // ── Collection Rules ─────────────────────────────────────────────────────
+
+    // /users/{userId}: PII isolated strictly to owner or admin; role immutable by user
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUser(incoming(), userId)
+        && incoming().role == 'member'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().uid == existing().uid
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'photoUrl', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // /admins/{adminId}: Trusted RBAC registry
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isSignedIn() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (isBootstrapAdmin() && request.auth.uid == adminId && incoming().email == 'omgupta9592@gmail.com')
+        );
+      allow update: if isValidId(adminId) && isAdmin() && isValidAdminRecord(incoming(), adminId)
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // /membershipPlans/{planId}: Public catalog, admin writes
+    match /membershipPlans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if true;
+      allow create: if isValidId(planId) && isValidMembershipPlan(incoming()) && isAdmin()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId) && isValidMembershipPlan(incoming()) && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // /trainers/{trainerId}: Public coach roster, admin writes
+    match /trainers/{trainerId} {
+      allow get: if isValidId(trainerId);
+      allow list: if true;
+      allow create: if isValidId(trainerId) && isValidTrainer(incoming()) && isAdmin()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(trainerId) && isValidTrainer(incoming()) && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(trainerId) && isAdmin();
+    }
+
+    // /gymSettings/{settingId}: Public club profile/hours, admin writes
+    match /gymSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create: if isValidId(settingId) && isValidGymSettings(incoming()) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isValidGymSettings(incoming()) && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // /members/{memberId}: PII restricted strictly to admin or linked ownerUid
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(memberId) && isValidMember(incoming()) && isAdmin()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(memberId) && isValidMember(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'address', 'emergencyContact', 'dateOfBirth', 'updatedAt']))
+        );
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // /payments/{paymentId}: Financial ledger restricted to admin or owning member
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(paymentId) && isValidPayment(incoming()) && isAdmin()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId) && isValidPayment(incoming()) && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // /attendance/{attendanceId}: Attendance records, admin writes, owner reads
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(attendanceId) && isValidAttendance(incoming()) && isAdmin()
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(attendanceId) && isValidAttendance(incoming()) && isAdmin()
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(attendanceId) && isAdmin();
+    }
+
+    // /notifications/{notificationId}: Admin full access, owner reads & marks read
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(notificationId) && isValidNotification(incoming()) && isAdmin()
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    // /inquiries/{inquiryId}: Public lead submission, admin reads & updates status
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(inquiryId) && isValidInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(inquiryId) && isValidInquiry(incoming()) && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Ironhouse — Gym Management & Performance Club",
+  "description": "Premium fitness club website, member portal, and full-stack gym management platform powered by Firebase Authentication and Cloud Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
