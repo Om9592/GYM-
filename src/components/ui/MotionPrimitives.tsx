@@ -181,7 +181,10 @@ export function ImageWithFallback({
   const safeSrc = (() => {
     if (!src) return '';
     const trimmed = src.trim();
-    if (trimmed.startsWith('/src/assets/')) return trimmed;
+    const base = import.meta.env.BASE_URL || '/';
+    if (trimmed.startsWith('/src/assets/') || trimmed.startsWith(`${base}src/assets/`)) {
+      return trimmed;
+    }
     try {
       const parsed = new URL(trimmed);
       return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : '';

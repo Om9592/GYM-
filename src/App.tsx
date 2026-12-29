@@ -45,7 +45,7 @@ export default function App() {
       <MotionConfig reducedMotion="user">
         <AuthProvider>
           <ToastProvider>
-            <BrowserRouter>
+            <BrowserRouter basename={import.meta.env.BASE_URL}>
               <Routes>
                 {/* Public Website + Auth Pages */}
                 <Route element={<PublicLayout />}>
